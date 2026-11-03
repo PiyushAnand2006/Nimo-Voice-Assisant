@@ -45,8 +45,10 @@ function captureCompanionAnchor() {
 }
 
 // Decide UI source: dev server URL in dev, built nimo-os dist in prod.
+// A packaged app ALWAYS uses its bundled UI (resources/ui) — even if a
+// stray .env / NODE_ENV=development happens to be in scope.
 function resolveUiBase() {
-  if (process.env.NODE_ENV === 'development') {
+  if (!app.isPackaged && process.env.NODE_ENV === 'development') {
     return constants.DEV_SERVER_URL
   }
   return null // dist/index.html on disk
@@ -55,9 +57,13 @@ function resolveUiBase() {
 function uiUrl(query) {
   const base = resolveUiBase()
   if (base) return `${base}?${query}`
-  const distPath = path.isAbsolute(constants.UI_BUILD_PATH)
-    ? constants.UI_BUILD_PATH
-    : path.join(process.cwd(), constants.UI_BUILD_PATH)
+  // Packaged app: the UI bundle ships as an extraResource (resources/ui).
+  // Dev: resolve the repo-relative nimo-os/dist from the process cwd.
+  const distPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'ui')
+    : path.isAbsolute(constants.UI_BUILD_PATH)
+      ? constants.UI_BUILD_PATH
+      : path.join(process.cwd(), constants.UI_BUILD_PATH)
   const fileUrl = 'file://' + distPath.replace(/\\/g, '/') + '/index.html'
   return `${fileUrl}?${query}`
 }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "NIMO - Desktop voice assistant backend (Electron + Node.js)",
   "main": "electron/main.js",
-  "author": "yourname",
+  "author": "Piyush Anand",
   "license": "MIT",
   "productName": "NIMO",
   "scripts": {
@@ -31,9 +31,18 @@
   },
   "build": {
     "productName": "NIMO",
-    "appId": "com.yourname.nimo",
+    "appId": "com.piyushanand.nimo",
     "asar": true,
     "extraResources": [
+      {
+        "from": "../nimo-os/dist",
+        "to": "ui",
+        "filter": [
+          "**/*",
+          "!server.cjs",
+          "!server.cjs.map"
+        ]
+      },
       "assets/"
     ],
     "files": [
@@ -42,19 +51,20 @@
       "services/**/*",
       "config/**/*",
       "utils/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "!**/*.md"
     ],
     "win": {
       "target": [
         "nsis"
       ],
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.png"
     },
     "mac": {
       "target": [
         "dmg"
       ],
-      "icon": "assets/icon.icns"
+      "icon": "assets/icon.png"
     },
     "linux": {
       "target": [
