@@ -163,3 +163,10 @@ Messages are stored in the `chat_messages` collection with the session ID, role,
 cd nimo-backend && npm test          # node --test (43 tests)
 cd nimo-os && npm run lint           # tsc --noEmit
 ```
+
+## 📄 License
+
+Released under the [MIT License](LICENSE).
+
+- All dependencies are permissively licensed (MIT / ISC / BSD-2 / Apache-2.0) — see each package for its notices.
+- The **services** NIMO connects to are governed by their own terms: the [Google Gemini API](https://ai.google.dev/terms) (text, vision, transcription) and the [ElevenLabs API](https://elevenlabs.io/terms) (voice). Bring your own keys; usage and costs are yours.
