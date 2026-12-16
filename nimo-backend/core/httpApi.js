@@ -29,9 +29,12 @@ const timerManager = require('../services/system/timerManager')
 const elevenLabsTts = require('../services/tts/elevenLabsTts')
 const runtimeSettings = require('./runtimeSettings')
 const keystore = require('../config/keystore')
+const preferences = require('../services/settings/preferencesStore')
+const llm = require('./llm')
 
 let mainWindowRef = null
 let dispatchIntentRef = null
+let onSettingsChangedRef = null
 
 // In-process event log buffer (mirrors the UI dev server's buffer so the
 // dashboard log panel works inside Electron too).
@@ -49,9 +52,10 @@ function pushLog(text, type = 'CLIENT', category = 'info') {
 }
 
 /** Electron main injects these after boot; headless mode skips them. */
-function setContext({ mainWindow, dispatchIntent } = {}) {
+function setContext({ mainWindow, dispatchIntent, onSettingsChanged } = {}) {
   if (mainWindow !== undefined) mainWindowRef = mainWindow
   if (dispatchIntent !== undefined) dispatchIntentRef = dispatchIntent
+  if (onSettingsChanged !== undefined) onSettingsChangedRef = onSettingsChanged
 }
 
 // ── Plumbing ──────────────────────────────────────────────────────────────
@@ -359,13 +363,138 @@ async function handleApiRequest(req, res) {
     }
   }
 
+  // ---- Settings: connection provider, shortcuts, approval, preferences ----
+  // GET returns the full preference set + the provider catalog + key presence.
+  if (req.method === 'GET' && pathname === '/api/settings') {
+    try {
+      const settings = preferences.get()
+      const mask = (key) => (key ? `••••${String(key).slice(-4)}` : '')
+      const [gemini, elevenlabs, openai, openrouter, deepseek] = await Promise.all([
+        keystore.getKey().catch(() => null),
+        keystore.getElevenLabsKey().catch(() => null),
+        keystore.getProviderKey('openai').catch(() => null),
+        keystore.getProviderKey('openrouter').catch(() => null),
+        keystore.getProviderKey('deepseek').catch(() => null)
+      ])
+      return sendJson(res, 200, {
+        ok: true,
+        settings,
+        providers: llm.PROVIDERS,
+        keys: {
+          gemini: { configured: Boolean(gemini), masked: mask(gemini) },
+          elevenlabs: { configured: Boolean(elevenlabs), masked: mask(elevenlabs) },
+          openai: { configured: Boolean(openai), masked: mask(openai) },
+          openrouter: { configured: Boolean(openrouter), masked: mask(openrouter) },
+          deepseek: { configured: Boolean(deepseek), masked: mask(deepseek) }
+        }
+      })
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: err.message })
+    }
+  }
+
+  // POST updates settings. A nested `connection.apiKey` is stored in the OS
+  // keychain (never in the settings file) and stripped from the response.
+  if (req.method === 'POST' && pathname === '/api/settings') {
+    try {
+      const body = await parseBody(req)
+      const patch = {}
+
+      if (body.connection && typeof body.connection === 'object') {
+        const conn = { ...body.connection }
+        if (conn.apiKey && String(conn.apiKey).trim().length >= 8) {
+          const provider = String(conn.provider || 'gemini')
+          if (provider === 'gemini') await keystore.saveKey(String(conn.apiKey).trim())
+          else if (provider === 'elevenlabs') await keystore.saveElevenLabsKey(String(conn.apiKey).trim())
+          else await keystore.saveProviderKey(provider, String(conn.apiKey).trim())
+          // Make the key live immediately for lazy env readers.
+          if (provider === 'gemini') process.env.GEMINI_API_KEY = String(conn.apiKey).trim()
+          else if (provider === 'elevenlabs') process.env.ELEVENLABS_API_KEY = String(conn.apiKey).trim()
+          pushLog(`${provider} API key updated.`, 'SETTINGS', 'info')
+        }
+        delete conn.apiKey
+        patch.connection = conn
+      }
+      for (const k of ['approval', 'pointerTolerance', 'language', 'startAtLogin']) {
+        if (body[k] !== undefined) patch[k] = body[k]
+      }
+      if (body.shortcuts && typeof body.shortcuts === 'object') patch.shortcuts = body.shortcuts
+
+      const updated = preferences.update(patch)
+      if (onSettingsChangedRef) {
+        try { onSettingsChangedRef(updated) } catch (err) { logger.warn(`onSettingsChanged failed: ${err.message}`) }
+      }
+      pushLog('Settings updated.', 'SETTINGS', 'info')
+      return sendJson(res, 200, { ok: true, settings: updated })
+    } catch (err) {
+      logger.error(`/api/settings error: ${err.message}`)
+      return sendJson(res, 200, { ok: false, error: err.message })
+    }
+  }
+
+  // POST tests connectivity for a provider (Settings → Connection → Test).
+  if (req.method === 'POST' && pathname === '/api/settings/test') {
+    try {
+      const body = await parseBody(req)
+      const result = await llm.testConnection({
+        provider: body.provider,
+        model: body.model,
+        baseUrl: body.baseUrl,
+        apiKey: body.apiKey || undefined
+      })
+      return sendJson(res, 200, { ok: Boolean(result.ok), ...result })
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, message: err.message })
+    }
+  }
+
+  // GET lists model ids for the picker (Ollama / OpenRouter).
+  if (req.method === 'GET' && pathname === '/api/settings/models') {
+    try {
+      const provider = url.searchParams.get('provider') || 'gemini'
+      const models = await llm.listModels(provider)
+      return sendJson(res, 200, { ok: true, provider, models })
+    } catch (err) {
+      return sendJson(res, 200, { ok: true, provider: url.searchParams.get('provider') || 'gemini', models: [] })
+    }
+  }
+
+  // POST toggles start-at-login (Electron only; headless is a no-op).
+  if (req.method === 'POST' && pathname === '/api/settings/login-item') {
+    try {
+      const body = await parseBody(req)
+      const enabled = Boolean(body.enabled)
+      if (onSettingsChangedRef) {
+        try { onSettingsChangedRef({ startAtLogin: enabled }) } catch { /* headless */ }
+      }
+      return sendJson(res, 200, { ok: true, startAtLogin: enabled })
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: err.message })
+    }
+  }
+
   return sendJson(res, 404, { ok: false, error: `No route ${req.method} ${pathname}` })
 }
 
 // Minimal dispatch for headless mode (no Electron): only pure-Node intents.
 async function headlessDispatch(intent, params) {
   const volumeControl = require('../services/system/volumeControl')
+  const { executeLocalIntent, isLocalIntent } = require('../services/web/localCommandExecutor')
   const response = require('./responseBuilder')
+
+  // Handle OpenSky-style local commands. Wrap the executor's {ok, speak,
+  // action, data} into the {action, result, speak, state} envelope the
+  // /api/run-command handler (and the Electron dispatchIntent path) expects.
+  if (isLocalIntent(intent)) {
+    const r = await executeLocalIntent(intent, params)
+    const envelope = response.build(r.action || intent, r.data || {}, r.speak || '', r.ok ? 'happy' : 'confused')
+    if (r.needsApproval) {
+      envelope.needsApproval = true
+      envelope.pendingApproval = r.pendingApproval || null
+    }
+    return envelope
+  }
+
   switch (intent) {
     case 'set_volume': return response.volume({ level: await volumeControl.setVolume(params.value ?? 50) }, 'set')
     case 'volume_up': return response.volume({ level: await volumeControl.volumeUp() }, 'up')

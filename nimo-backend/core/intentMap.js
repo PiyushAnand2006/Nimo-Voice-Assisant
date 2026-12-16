@@ -124,8 +124,178 @@ const ints = [
     patterns: [/^stop$/i, /^cancel$/i, /never mind/i, /forget it/i, /shut up/i]
   },
 
+  // --- Opensky-style local commands (before broader catchers) -------------
+
+  {
+    name: 'scroll_down',
+    patterns: [/^scroll\s+down(?:\s+(\d+|a\s+bit|a\s+little))?\s*$/i],
+    params: (m) => {
+      const raw = m[1]
+      let amount = 600
+      if (!raw) amount = 600
+      else if (/a\s+bit/i.test(raw) || /a\s+little/i.test(raw)) amount = 200
+      else amount = Math.min(3000, Math.max(1, parseInt(raw, 10) || 600))
+      return { direction: 'down', amount }
+    }
+  },
+  {
+    name: 'scroll_up',
+    patterns: [/^scroll\s+up(?:\s+(\d+|a\s+bit|a\s+little))?\s*$/i],
+    params: (m) => {
+      const raw = m[1]
+      let amount = 600
+      if (!raw) amount = 600
+      else if (/a\s+bit/i.test(raw) || /a\s+little/i.test(raw)) amount = 200
+      else amount = Math.min(3000, Math.max(1, parseInt(raw, 10) || 600))
+      return { direction: 'up', amount }
+    }
+  },
+  {
+    name: 'scroll_to_top',
+    patterns: [/^scroll\s+to\s+the\s+top\s*$/i],
+    params: () => ({ to: 'top' })
+  },
+  {
+    name: 'scroll_to_bottom',
+    patterns: [/^scroll\s+to\s+the\s+bottom\s*$/i],
+    params: () => ({ to: 'bottom' })
+  },
+  {
+    name: 'new_tab',
+    patterns: [/^new\s+tab\s*$/i, /^open\s+a\s+new\s+tab\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'reopen_tab',
+    patterns: [/^reopen\s+closed\s+tab\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'next_tab',
+    patterns: [/^next\s+tab\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'previous_tab',
+    patterns: [/^previous\s+tab\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'switch_tab',
+    patterns: [/^switch\s+to\s+tab\s+(\d+)\s*$/i],
+    params: (m) => ({ tab: Math.min(9, Math.max(1, parseInt(m[1], 10))) })
+  },
+  {
+    name: 'last_tab',
+    patterns: [/^last\s+tab\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'go_back',
+    patterns: [/^go\s+back\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'go_forward',
+    patterns: [/^go\s+forward\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'address_bar',
+    patterns: [/^address\s+bar\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'find_on_page',
+    patterns: [/^find\s+on\s+page\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'zoom_in',
+    patterns: [/^zoom\s+in\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'zoom_out',
+    patterns: [/^zoom\s+out\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'reset_zoom',
+    patterns: [/^reset\s+zoom\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'type_text_cmd',
+    patterns: [/^type\s+(.+)\s*$/i],
+    params: (m) => ({ text: m[1].trim() }),
+    exclude: (transcript) => /type\s*$/i.test(transcript)
+  },
+  {
+    name: 'press_keys_cmd',
+    patterns: [/^press\s+(.+)\s*$/i],
+    params: (m) => ({ keys: m[1].trim() })
+  },
+  {
+    name: 'label_cmd',
+    patterns: [/^label\s+(.+)\s*$/i],
+    params: (m) => ({ text: m[1].trim() })
+  },
+  {
+    name: 'record_cmd',
+    patterns: [/^record\s+(\d+)\s*$/i],
+    params: (m) => ({ seconds: Math.min(15, Math.max(1, parseInt(m[1], 10))) })
+  },
+  {
+    name: 'show_numbers',
+    patterns: [/^show\s+numbers\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'hide_numbers',
+    patterns: [/^hide\s+numbers\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'click_number',
+    patterns: [/^click\s+(\d+)\s*$/i],
+    params: (m) => ({ number: parseInt(m[1], 10) })
+  },
+  {
+    name: 'save_workflow',
+    patterns: [/^save\s+workflow\s+(\S+)\s+(\[.*\])\s*$/i],
+    params: (m) => {
+      let steps = []
+      try { steps = JSON.parse(m[2]) } catch { steps = [] }
+      return { name: m[1], steps }
+    }
+  },
+  {
+    name: 'list_workflows',
+    patterns: [/^list\s+workflows\s*$/i],
+    params: () => ({})
+  },
+  {
+    name: 'delete_workflow',
+    patterns: [/^delete\s+workflow\s+(\S+)\s*$/i],
+    params: (m) => ({ name: m[1] })
+  },
+  {
+    name: 'run_workflow',
+    patterns: [/^run\s+workflow\s+(\S+)(?:\s+with\s+(.+))?\s*$/i],
+    params: (m) => ({ name: m[1], input: m[2] })
+  },
+
   // --- Broader catchers (after specific) -------------------------------
 
+  {
+    name: 'open_folder',
+    patterns: [
+      /open\s+(?:my\s+)?(downloads|documents|desktop|pictures|videos|music)(?:\s+folder)?/i,
+      /open\s+(?:the\s+)?(downloads|documents|desktop|pictures|videos|music)(?:\s+folder)?/i
+    ],
+    params: (m) => ({ folder: m[1].toLowerCase() })
+  },
   {
     name: 'open_app',
     patterns: [/open (.+)/i, /launch (.+)/i, /start (.+)/i],

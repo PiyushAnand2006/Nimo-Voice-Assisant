@@ -181,6 +181,23 @@ app.get("/api/timers", (_req, res) => proxyToBackend(_req, res, "/api/timers"));
 app.get("/api/keys", (req, res) => proxyToBackend(req, res, "/api/keys"));
 app.post("/api/keys", (req, res) => proxyToBackend(req, res, "/api/keys"));
 
+// GET/POST /api/agent/approve — resolve an approval-gated action.
+app.post("/api/agent/approve", (req, res) => proxyToBackend(req, res, "/api/agent/approve"));
+
+// GET/POST /api/agent/control-mode — session computer-control mode (ask/granted).
+app.get("/api/agent/control-mode", (req, res) => proxyToBackend(req, res, "/api/agent/control-mode"));
+app.post("/api/agent/control-mode", (req, res) => proxyToBackend(req, res, "/api/agent/control-mode"));
+
+// ── Settings (OpenSky-style connection + preferences) ──────────────────────
+app.get("/api/settings", (req, res) => proxyToBackend(req, res, "/api/settings"));
+app.post("/api/settings", (req, res) => proxyToBackend(req, res, "/api/settings"));
+app.post("/api/settings/test", (req, res) => proxyToBackend(req, res, "/api/settings/test"));
+app.get("/api/settings/models", (req, res) => {
+  const provider = encodeURIComponent(String((req.query as any).provider || "gemini"));
+  return proxyToBackend(req, res, `/api/settings/models?provider=${provider}`);
+});
+app.post("/api/settings/login-item", (req, res) => proxyToBackend(req, res, "/api/settings/login-item"));
+
 // POST /api/tts — proxy to NIMO backend for ElevenLabs TTS.
 app.post("/api/tts", async (req, res) => {
   const { text, opts } = req.body || {};

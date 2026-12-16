@@ -54,6 +54,20 @@ let currentPersonality = 'friendly'
  */
 async function dispatchIntent(intent, params, mainWindow) {
   try {
+    // OpenSky-style local commands delegate to the shared executor so their
+    // behavior and approval gating exactly match the agent path (one source of
+    // truth instead of a duplicated per-intent switch below).
+    const { executeLocalIntent, isLocalIntent } = require('../../services/web/localCommandExecutor')
+    if (isLocalIntent(intent)) {
+      const r = await executeLocalIntent(intent, params)
+      const envelope = response.build(r.action || intent, r.data || {}, r.speak || '', r.ok ? 'happy' : 'confused')
+      if (r.needsApproval) {
+        envelope.needsApproval = true
+        envelope.pendingApproval = r.pendingApproval || null
+      }
+      return envelope
+    }
+
     switch (intent) {
       // ---------- Music ----------
       case 'play_music': {
@@ -103,6 +117,7 @@ async function dispatchIntent(intent, params, mainWindow) {
       }
 
       // ---------- App ----------
+      // (open_folder is handled by the local-command delegation above.)
       case 'open_app': {
         const res = await appLauncher.openApp(params.appName)
         if (res && res.url) return response.openUrl(res.url, res.launched || params.appName)
@@ -333,3 +348,4 @@ function registerAllIpc(mainWindow) {
 }
 
 module.exports = { registerAllIpc, dispatchIntent, pushStateChange, pushSpeak }
+

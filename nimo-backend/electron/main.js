@@ -26,9 +26,11 @@ const logger = require('../utils/logger')
 const { registerAllIpc, dispatchIntent } = require('./ipc')
 const { handleApiRequest, setContext } = require('../core/httpApi')
 const timerManager = require('../services/system/timerManager')
+const preferences = require('../services/settings/preferencesStore')
 
 let companionWindow = null
 let dashboardWindow = null
+let commandBarWindow = null
 let tray = null
 let mouseTimer = null
 let lastMouse = { x: -1, y: -1 }
@@ -207,6 +209,49 @@ function createDashboardWindow() {
   dashboardWindow.on('closed', () => { dashboardWindow = null })
 }
 
+// ── Command Bar window (OpenSky-style compact bar) ────────────────────────
+
+function createCommandBarWindow() {
+  if (commandBarWindow && !commandBarWindow.isDestroyed()) {
+    commandBarWindow.show()
+    commandBarWindow.focus()
+    return
+  }
+
+  const { width: screenW, height: screenH } = screen.getPrimaryDisplay().workAreaSize
+  const W = 360
+  const H = 72
+
+  commandBarWindow = new BrowserWindow({
+    width: W,
+    height: H,
+    x: Math.round((screenW - W) / 2),
+    y: 40,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false
+    }
+  })
+
+  commandBarWindow.setAlwaysOnTop(true, 'screen-saver')
+  commandBarWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  loadWindow(commandBarWindow, 'view=bar')
+  commandBarWindow.once('ready-to-show', () => commandBarWindow.show())
+  commandBarWindow.on('closed', () => { commandBarWindow = null })
+}
+
 // ── Global mouse tracking (feeds the companion's eye tracking) ───────────
 
 function startMouseTracking() {
@@ -223,6 +268,9 @@ function startMouseTracking() {
       }
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
         dashboardWindow.webContents.send('nimo:mouse', p)
+      }
+      if (commandBarWindow && !commandBarWindow.isDestroyed()) {
+        commandBarWindow.webContents.send('nimo:mouse', p)
       }
     } catch { /* display gone to sleep, etc. */ }
   }, 33) // ~30 fps
@@ -267,12 +315,17 @@ function registerWindowControls() {
         break
       case 'show-companion': if (companionWindow) { companionWindow.show(); companionWindow.focus() } break
       case 'hide-companion': if (companionWindow) companionWindow.hide(); break
+      case 'show-command-bar':
+        if (commandBarWindow) { commandBarWindow.show(); commandBarWindow.focus() }
+        else { createCommandBarWindow() }
+        break
+      case 'hide-command-bar':
+        if (commandBarWindow) commandBarWindow.hide()
+        break
     }
   })
 
-  // Renderer-driven dynamic sizing: grows/shrinks around the creature's
-  // anchor so it stays EXACTLY where the user dragged it — corners included.
-  // Only a 28px sliver is kept on-screen so the creature can never get lost.
+  // Also forward mouse to command bar window
   ipcMain.handle('nimo:companion-resize', (_e, { width, height } = {}) => {
     if (!companionWindow || companionWindow.isDestroyed()) return { ok: false }
     if (!companionAnchor) captureCompanionAnchor()
@@ -337,6 +390,9 @@ function createTray() {
     { label: 'Show Companion', click: () => { if (companionWindow) { companionWindow.show(); companionWindow.focus() } } },
     { label: 'Hide Companion', click: () => { if (companionWindow) companionWindow.hide() } },
     { type: 'separator' },
+    { label: 'Show Command Bar', click: () => createCommandBarWindow() },
+    { label: 'Hide Command Bar', click: () => { if (commandBarWindow) commandBarWindow.hide() } },
+    { type: 'separator' },
     { label: 'Open Dashboard', click: () => createDashboardWindow() },
     { type: 'separator' },
     { label: 'Quit NIMO', click: () => app.quit() }
@@ -359,6 +415,58 @@ async function migrateApiKey() {
   }
 }
 
+// ── Preferences-driven startup behaviour ──────────────────────────────────
+
+/** Toggle "start NIMO at login" (Windows/macOS; no-op elsewhere). */
+function applyLoginItem(enabled) {
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) })
+    logger.info(`Start-at-login ${enabled ? 'enabled' : 'disabled'}.`)
+  } catch (err) {
+    logger.warn(`setLoginItemSettings failed: ${err.message}`)
+  }
+}
+
+/**
+ * Register the global shortcuts from Settings → Preferences. Re-callable:
+ * unregisters the previous bindings first so a changed accelerator takes
+ * effect immediately. Returns nothing; failures are logged, never thrown.
+ */
+function registerGlobalShortcuts() {
+  try { globalShortcut.unregisterAll() } catch { /* nothing registered yet */ }
+  const sc = preferences.get().shortcuts || {}
+
+  const barAccel = sc.commandBar || 'Control+Space'
+  try {
+    globalShortcut.register(barAccel, () => {
+      if (commandBarWindow && !commandBarWindow.isDestroyed()) {
+        commandBarWindow.isVisible() ? commandBarWindow.hide() : commandBarWindow.show()
+      } else {
+        createCommandBarWindow()
+      }
+    })
+  } catch (err) {
+    logger.warn(`Could not register command-bar shortcut "${barAccel}": ${err.message}`)
+  }
+
+  const dashAccel = sc.dashboard || 'Control+Alt+N'
+  try {
+    globalShortcut.register(dashAccel, () => createDashboardWindow())
+  } catch (err) {
+    logger.warn(`Could not register dashboard shortcut "${dashAccel}": ${err.message}`)
+  }
+}
+
+/**
+ * Callback wired into the HTTP API: applies preference changes that affect the
+ * main process (start-at-login, global shortcuts).
+ */
+function handleSettingsChanged(patch) {
+  if (!patch || typeof patch !== 'object') return
+  if (patch.startAtLogin !== undefined) applyLoginItem(patch.startAtLogin)
+  if (patch.shortcuts !== undefined) registerGlobalShortcuts()
+}
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -372,22 +480,24 @@ if (!gotLock) {
     logger.info(`NIMO booting. NODE_ENV=${process.env.NODE_ENV || 'production'}.`)
     await migrateApiKey()
 
-    setContext({ mainWindow: null, dispatchIntent }) // full dispatch for the HTTP API
+    // Preferences drive startup behaviour + the HTTP settings callback.
+    const prefs = preferences.get()
+    setContext({ mainWindow: null, dispatchIntent, onSettingsChanged: handleSettingsChanged })
     registerAllIpc(null)
     registerWindowControls()
 
     createCompanionWindow()
     createDashboardWindow()
+    createCommandBarWindow()
 
     // The dispatch path needs a live window reference for state pushes.
     setContext({ mainWindow: companionWindow })
     startBackendHttpServer()
     startMouseTracking()
 
-    // Optional: global hotkey to summon the dashboard (Ctrl+Alt+N).
-    try {
-      globalShortcut.register('Control+Alt+N', () => createDashboardWindow())
-    } catch { /* shortcut may be taken */ }
+    // Apply start-at-login and the global shortcuts from saved preferences.
+    applyLoginItem(prefs.startAtLogin)
+    registerGlobalShortcuts()
 
     createTray()
 

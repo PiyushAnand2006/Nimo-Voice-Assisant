@@ -65,6 +65,25 @@ async function saveElevenLabsKey(key) { return saveKeyFor(ELEVENLABS_ACCOUNT, ke
 async function getElevenLabsKey() { return getKeyFor(ELEVENLABS_ACCOUNT) }
 async function deleteElevenLabsKey() { return deleteKeyFor(ELEVENLABS_ACCOUNT) }
 
+// ── Multi-provider connection keys (openai | openrouter | deepseek | custom) ──
+
+function providerAccount(provider) {
+  return `provider_${String(provider || '').toLowerCase()}`
+}
+
+async function saveProviderKey(provider, key) {
+  if (!key) return false
+  return saveKeyFor(providerAccount(provider), String(key))
+}
+
+async function getProviderKey(provider) {
+  return getKeyFor(providerAccount(provider))
+}
+
+async function deleteProviderKey(provider) {
+  return deleteKeyFor(providerAccount(provider))
+}
+
 /**
  * One-time migration: move keys from .env/process.env into the keychain and
  * blank the env values so they no longer live on disk.
@@ -88,6 +107,23 @@ async function initKey() {
     }
   }
 
+  // Migrate provider connection keys from env → keychain (openai/openrouter/
+  // deepseek), then resolve every provider key back into env so services that
+  // read process.env lazily keep working.
+  const providerEnv = { openai: 'OPENAI_API_KEY', openrouter: 'OPENROUTER_API_KEY', deepseek: 'DEEPSEEK_API_KEY' }
+  for (const [provider, envName] of Object.entries(providerEnv)) {
+    const envVal = process.env[envName]
+    if (envVal && envVal.trim().length > 0) {
+      const ok = await saveProviderKey(provider, envVal.trim())
+      if (ok) {
+        process.env[envName] = ''
+        logger.info(`${provider} key migrated from .env to OS keychain.`)
+      }
+    }
+    const stored = await getProviderKey(provider)
+    if (stored) process.env[envName] = stored
+  }
+
   // Resolve runtime env values from keychain so constants.ELEVENLABS_API_KEY
   // is populated for the TTS service.
   const geminiStored = await getKey()
@@ -106,5 +142,8 @@ module.exports = {
   saveElevenLabsKey,
   getElevenLabsKey,
   deleteElevenLabsKey,
+  saveProviderKey,
+  getProviderKey,
+  deleteProviderKey,
   initKey
 }

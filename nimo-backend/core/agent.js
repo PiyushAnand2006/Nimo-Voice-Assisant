@@ -18,16 +18,17 @@
 
 const os = require('os')
 const path = require('path')
-const { GoogleGenAI } = require('@google/genai')
 const constants = require('../config/constants')
 const logger = require('../utils/logger')
 const { NimoError } = require('../utils/errorHandler')
 const { toolDeclarations, executeTool } = require('./agentTools')
+const { matchLocalCommand, executeLocalCommand } = require('../services/web/localCommands')
+const llm = require('./llm')
 const pendingActions = require('./pendingActions')
 const runtimeSettings = require('./runtimeSettings')
 const chatHistoryStore = require('../services/chat/chatHistoryStore')
 
-const { AI_MODEL, AI_MAX_TOKENS, AGENT_MAX_STEPS, AGENT_HISTORY_TURNS } = constants
+const { AI_MAX_TOKENS, AGENT_MAX_STEPS, AGENT_HISTORY_TURNS } = constants
 
 const sessions = new Map() // id → { history: [{role, parts}], updatedAt }
 const SESSION_TTL_MS = 30 * 60 * 1000
@@ -39,19 +40,6 @@ setInterval(() => {
     if (now - s.updatedAt > SESSION_TTL_MS) sessions.delete(id)
   }
 }, 5 * 60 * 1000).unref?.()
-
-function getClient() {
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) {
-    throw new NimoError(
-      'NO_API_KEY',
-      'Gemini API key not configured.',
-      'I do not have an API key set. Please add one in my settings.',
-      'error'
-    )
-  }
-  return new GoogleGenAI({ apiKey })
-}
 
 const PERSONA_TONE = {
   friendly: 'Warm, upbeat and supportive — like an enthusiastic friend who happens to run your PC.',
@@ -73,7 +61,7 @@ Operating rules:
 1. ACT, don't suggest. If a tool can do it, call the tool. Never say "you could open X" — open it.
 2. CHAIN TOOLS like a real agent: a request like "open Notepad and write a comment" means launch_app → type_text, each step a separate tool call in sequence. Keep going until the WHOLE task is done (you have multiple rounds).
 3. REAL-TIME matters. For weather, current facts, prices, scores, news-ish topics: ALWAYS fetch via tools. Never answer from memory when the answer changes with time.
-4. WRITES ARE GATED. write_file / append_to_file / type_text pass through the safety core: benign new files run immediately, but overwrites, flagged content and typing into apps come back needsApproval — when that happens, tell the user briefly what you want to write and where, then STOP and wait for their approval card. NEVER try to work around a blocked action, and never repeat a blocked one.
+4. WRITES ARE GATED. write_file / append_to_file / type_text pass through the safety core: benign new files run immediately, but overwrites and flagged content come back needsApproval, and typing into apps asks according to the user's action-approval setting — when a result comes back needsApproval, tell the user briefly what you want to do and then STOP and wait for their approval card. NEVER try to work around a blocked action, and never repeat a blocked one.
 5. READS ARE FREE: read_text_file lets you open a file's contents to quote, summarize or comment on it.
 6. If a request is ambiguous (which app? which file? what topic?), ask ONE short clarifying question instead of guessing. Prefix it with [CLARIFY] so the UI knows to listen for the answer.
 7. If a tool fails or returns candidates, tell the user honestly and offer the closest matches.
@@ -162,7 +150,76 @@ async function runAgent({ text, sessionId, personality }) {
     return { action: 'agent', speak: 'I am listening — say the word.', text: '', state: 'listening', needsClarification: false, steps: [], cards: [] }
   }
 
-  const ai = getClient()
+  // ── OpenSky-style local commands: run directly without asking the model ──
+  const localCmd = matchLocalCommand(input)
+  if (localCmd) {
+    try {
+      const result = await executeLocalCommand(localCmd)
+      const sid = sessionId || 'default'
+
+      if (result.needsApproval) {
+        // Register a real pending action so /api/agent/approve can resolve it.
+        // The stored tool/args are the ones executeTool() knows how to run.
+        const approvalTool = result.approvalTool || localCmd.kind
+        const approvalArgs = result.approvalArgs || {}
+        const pendingId = pendingActions.request(sid, {
+          tool: approvalTool,
+          args: approvalArgs,
+          summary: result.speak,
+          path: result.data?.path || null,
+          preview: result.data?.preview || null
+        })
+        const session = getSession(sid)
+        pushHistory(session, 'user', input)
+        pushHistory(session, 'model', `I need your approval: ${result.speak}`)
+        await persistMessage(sid, 'user', input, { source: 'local_command', state: 'approval_requested' })
+        await persistMessage(sid, 'assistant', `I need your approval: ${result.speak}`, { source: 'local_command', state: 'approval_requested' })
+        return {
+          action: 'agent_approval',
+          speak: result.speak,
+          text: result.speak,
+          state: 'confused',
+          needsClarification: false,
+          needsApproval: true,
+          pendingApproval: {
+            id: pendingId,
+            tool: approvalTool,
+            summary: result.data?.summary || result.speak,
+            path: result.data?.path || null,
+            preview: result.data?.preview || null
+          },
+          steps: [],
+          cards: []
+        }
+      }
+
+      const steps = result.ok
+        ? [{ tool: localCmd.kind, args: localCmd, ok: true, summary: result.speak }]
+        : [{ tool: localCmd.kind, args: localCmd, ok: false, summary: result.speak || result.error || 'Failed' }]
+      return {
+        action: 'agent',
+        speak: result.speak || (result.ok ? 'Done.' : 'I could not do that.'),
+        text: result.speak || (result.ok ? 'Done.' : 'I could not do that.'),
+        state: result.ok ? 'happy' : 'confused',
+        needsClarification: false,
+        steps,
+        cards: [],
+        openUrl: result.data?.openUrl || undefined
+      }
+    } catch (err) {
+      logger.warn(`local command ${localCmd.kind} failed: ${err.message}`)
+      return {
+        action: 'agent',
+        speak: `I couldn't ${String(localCmd.kind).replace(/_/g, ' ')}.`,
+        text: `I couldn't ${String(localCmd.kind).replace(/_/g, ' ')}.`,
+        state: 'error',
+        needsClarification: false,
+        steps: [],
+        cards: []
+      }
+    }
+  }
+
   const session = getSession(sessionId)
   const contents = [...session.history, { role: 'user', parts: [{ text: input }] }]
 
@@ -173,15 +230,14 @@ async function runAgent({ text, sessionId, personality }) {
 
   try {
     for (let round = 0; round < AGENT_MAX_STEPS; round++) {
-      const response = await ai.models.generateContent({
-        model: AI_MODEL,
+      // Provider-agnostic call: routes to Gemini or the OpenAI-compatible
+      // provider selected in Settings → Connection.
+      const response = await llm.generate({
         contents,
-        config: {
-          systemInstruction: systemPrompt(personality),
-          maxOutputTokens: AI_MAX_TOKENS,
-          temperature: 0.7,
-          tools: [{ functionDeclarations: toolDeclarations }]
-        }
+        systemInstruction: systemPrompt(personality),
+        tools: toolDeclarations,
+        maxOutputTokens: AI_MAX_TOKENS,
+        temperature: 0.7
       })
 
       const fnCalls = response.functionCalls || []
@@ -194,7 +250,8 @@ async function runAgent({ text, sessionId, personality }) {
       // Execute every tool call in this round, feed results back.
       // Echo the model's own content object (not a rebuild) so Gemini 3's
       // thought signatures survive the round-trip — required for tools.
-      const modelContent = response.candidates?.[0]?.content
+      // Non-Gemini providers return modelContent = null and we rebuild it.
+      const modelContent = response.modelContent
       if (modelContent && Array.isArray(modelContent.parts)) {
         contents.push(modelContent)
       } else {

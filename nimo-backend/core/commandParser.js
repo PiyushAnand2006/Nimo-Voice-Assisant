@@ -15,6 +15,13 @@ const logger = require('../utils/logger')
 
 /**
  * Parse a raw transcript into { intent, params }.
+ *
+ * OpenSky-style local commands (scroll / tabs / zoom / type / numbered nav /
+ * workflows) are registered in intentMap.js alongside the classic intents, so
+ * they are matched here in priority order with everything else. The agent path
+ * (core/agent.js) additionally short-circuits them via matchLocalCommand so a
+ * built-in command never round-trips to the model.
+ *
  * @param {string} transcript Raw recognized speech text.
  * @param {{intent?: string}} [opts]
  * @returns {{ intent: string, params: object, raw: string } | null}

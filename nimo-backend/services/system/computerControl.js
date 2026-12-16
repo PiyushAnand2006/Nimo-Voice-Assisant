@@ -77,7 +77,15 @@ async function pressKeys(combo) {
     home: '{HOME}', end: '{END}', pageup: '{PGUP}', pagedown: '{PGDN}',
     f1: '{F1}', f2: '{F2}', f3: '{F3}', f4: '{F4}', f5: '{F5}',
     f6: '{F6}', f7: '{F7}', f8: '{F8}', f9: '{F9}', f10: '{F10}',
-    f11: '{F11}', f12: '{F12}'
+    f11: '{F11}', f12: '{F12}',
+    insert: '{INS}', printscreen: '{PRTSC}', pause: '{PAUSE}',
+    capslock: '{CAPSLOCK}', numlock: '{NUMLOCK}', scrolllock: '{SCROLLLOCK}',
+    ';': ';', '=': '=', ',': ',', '.': '.', '/': '/', '`': '`',
+    '[': '[', ']': ']', '\\': '\\', '\'': '\'',
+    add: '{ADD}', subtract: '{SUBTRACT}', multiply: '{MULTIPLY}', divide: '{DIVIDE}',
+    decimal: '{DECIMAL}', num0: '{NUMPAD0}', num1: '{NUMPAD1}', num2: '{NUMPAD2}',
+    num3: '{NUMPAD3}', num4: '{NUMPAD4}', num5: '{NUMPAD5}', num6: '{NUMPAD6}',
+    num7: '{NUMPAD7}', num8: '{NUMPAD8}', num9: '{NUMPAD9}'
   }
   const parts = String(combo || '').toLowerCase().split('+').map((p) => p.trim()).filter(Boolean)
   if (!parts.length) throw new NimoError('KEYS_EMPTY', 'No keys given.', 'Which keys should I press?', 'error')
@@ -85,11 +93,13 @@ async function pressKeys(combo) {
   for (const p of parts) {
     const k = map[p]
     if (k === undefined) {
-      if (p.length === 1) out += p
+      if (p.length === 1) out += `{${p}}`
       else throw new NimoError('KEYS_UNKNOWN', `Unknown key "${p}".`, `I don't know the key "${p}".`, 'error')
     } else out += k
   }
-  const script = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${out.replace(/'/g, "''")}')`
+  // SendKeys escaping: wrap special chars in {}
+  const escaped = out.replace(/([+^%~(){}\[\]])/g, '{$1}')
+  const script = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${escaped.replace(/'/g, "''")}')`
   await runPs(script)
   return { pressed: parts.join('+') }
 }

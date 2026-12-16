@@ -9,6 +9,7 @@ import NimoFace from "./components/NimoFace";
 import PointerBuddy from "./components/PointerBuddy";
 import StageErrorBoundary from "./components/StageErrorBoundary";
 import Markdown from "./components/Markdown";
+import SettingsPanel from "./components/SettingsPanel";
 import { useNimoAgent } from "./hooks/useNimoAgent";
 import type {
   FaceState, LogEntry, TimerInfo, PersonalityTrait,
@@ -16,7 +17,7 @@ import type {
 } from "./types";
 
 type RightDock = "activity" | "logs" | null;
-type LeftDock = "tools" | "settings" | null;
+type LeftDock = "tools" | "settings" | "preferences" | null;
 
 const TOOL_EMOJI: Record<string, string> = {
   get_weather: "🌦️", answer_from_web: "📚", research_topic: "🔬",
@@ -591,6 +592,7 @@ export default function App() {
               <div className="flex gap-1.5">
                 <button onClick={() => setLeftDock("tools")} className={`rounded-full px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] transition-all ${leftDock === "tools" ? "bg-[#6d7ef2]/25 text-[#a9b8ff]" : "text-white/40 hover:text-white"}`}>OS tools</button>
                 <button onClick={() => setLeftDock("settings")} className={`rounded-full px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] transition-all ${leftDock === "settings" ? "bg-[#6d7ef2]/25 text-[#a9b8ff]" : "text-white/40 hover:text-white"}`}>Settings</button>
+                <button onClick={() => setLeftDock("preferences")} className={`rounded-full px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] transition-all ${leftDock === "preferences" ? "bg-[#6d7ef2]/25 text-[#a9b8ff]" : "text-white/40 hover:text-white"}`}>Preferences</button>
               </div>
               <button onClick={() => setLeftDock(null)} className="text-white/40 hover:text-white"><X className="h-4 w-4" /></button>
             </div>
@@ -650,6 +652,8 @@ export default function App() {
                     NIMO reads files, launches apps and can now <span className="text-white/75">create and edit text files in your own folders</span> and even type into the app you have focused. Every critical write passes a safety core (hard rules + AI judgment) and <span className="text-white/75">asks for your approval first</span>. It never deletes files and never downloads anything.
                   </div>
                 </>
+              ) : leftDock === "preferences" ? (
+                <SettingsPanel />
               ) : (
                 <>
                   {/* API keys — configure providers at runtime */}

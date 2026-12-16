@@ -35,6 +35,7 @@ const fileOpener = require('../services/system/fileOpener')
 const computerControl = require('../services/system/computerControl')
 const screenVision = require('../services/system/screenVision')
 const runtimeSettings = require('./runtimeSettings')
+const { approvalRequired, CATEGORIES } = require('./approvalPolicy')
 
 // ── Tool declarations (Gemini function-calling schema) ───────────────────
 
@@ -144,7 +145,7 @@ const toolDeclarations = [
   },
   {
     name: 'type_text',
-    description: 'Type text into whatever window the user has FOCUSED (e.g. they opened Notepad or a text field and want NIMO to write a comment for them). ALWAYS requires explicit user approval — when the result comes back needsApproval, tell the user and wait.',
+    description: 'Type text into whatever window the user has FOCUSED (e.g. they opened Notepad or a text field and want NIMO to write a comment for them). Whether it asks first follows the user\'s action-approval setting — when the result comes back needsApproval, tell the user and wait.',
     parameters: {
       type: 'OBJECT',
       properties: { text: { type: 'STRING', description: 'Exact text to type.' } },
@@ -392,9 +393,14 @@ async function executeTool(name, args = {}, opts = {}) {
       case 'click_mouse':
       case 'scroll_screen':
       case 'press_keys': {
-        // Computer-control mode decides: ask (default) or granted.
-        const granted = runtimeSettings.get('controlMode') === 'granted'
-        if (!granted) {
+        // Unified approval policy (Settings → action-approval level, combined
+        // with the session computer-control mode). Scrolling is SAFE and never
+        // gated. An already-approved action (approvedWrite) skips the gate.
+        const category =
+          name === 'scroll_screen' ? CATEGORIES.SAFE
+            : name === 'click_mouse' ? CATEGORIES.CLICK
+              : CATEGORIES.SHORTCUT
+        if (!opts.approvedWrite && approvalRequired(category)) {
           const summary =
             name === 'click_mouse'
               ? `Click the mouse${args.x !== undefined ? ` at (${args.x}, ${args.y})` : ''}`
@@ -433,12 +439,12 @@ async function executeTool(name, args = {}, opts = {}) {
       }
 
       case 'click_on_screen': {
-        const granted = runtimeSettings.get('controlMode') === 'granted'
         const look = await screenVision.locateTarget(args.target)
         if (!look.found) {
           return { ok: false, data: { error: `Couldn't find "${args.target}" on screen. ${look.note}` }, instruction: 'Tell the user what you saw instead.' }
         }
-        if (!granted) {
+        // A vision-directed click is a CLICK under the unified approval policy.
+        if (!opts.approvedWrite && approvalRequired(CATEGORIES.CLICK)) {
           const pendingId = pendingActions.request(sessionIdHint, {
             tool: 'click_mouse',
             args: { x: look.x, y: look.y },
@@ -458,10 +464,8 @@ async function executeTool(name, args = {}, opts = {}) {
 
       // ── Gated writes: safety core classifies, approval gate when needed ──
       case 'write_file':
-      case 'append_to_file':
-      case 'type_text': {
-        const isType = name === 'type_text'
-        const content = String(isType ? args.text : args.content || '')
+      case 'append_to_file': {
+        const content = String(args.content || '')
         const verdict = await writeGuard.classifyWrite({ tool: name, path: args.path, content })
 
         if (verdict.verdict === 'blocked') {
@@ -471,9 +475,7 @@ async function executeTool(name, args = {}, opts = {}) {
         // needs_approval is skipped when the user already approved this
         // exact pending action — but hard rules above still apply.
         if (verdict.verdict === 'needs_approval' && !opts.approvedWrite) {
-          const summary = isType
-            ? `Type ${content.length} characters into the focused app`
-            : `${name === 'write_file' ? 'Write' : 'Append to'} ${verdict.resolvedPath}`
+          const summary = `${name === 'write_file' ? 'Write' : 'Append to'} ${verdict.resolvedPath}`
           const pendingId = pendingActions.request(sessionIdHint, { tool: name, args, summary, path: verdict.resolvedPath, preview: content.slice(0, 240) })
           return {
             needsApproval: true,
@@ -489,10 +491,6 @@ async function executeTool(name, args = {}, opts = {}) {
         }
 
         // Verdict: allow — execute immediately.
-        if (isType) {
-          const r = await keyTyper.typeIntoFocusedApp(content)
-          return { ok: true, data: { typed: r.typed } }
-        }
         const r = name === 'write_file'
           ? await textWriter.writeTextFile({ path: verdict.resolvedPath, content })
           : await textWriter.appendTextFile({ path: verdict.resolvedPath, content })
@@ -501,6 +499,30 @@ async function executeTool(name, args = {}, opts = {}) {
           data: { ...r },
           instruction: `Confirm to the user with the exact saved path: ${r.path}`
         }
+      }
+
+      case 'type_text': {
+        const content = String(args.text || '')
+        // Content safety first: only the BLOCKED verdict matters here (the hard
+        // rules catch destructive/secret-stealing text). The approval DECISION
+        // comes from the unified approval policy, so the user's chosen action-
+        // approval level genuinely governs typing.
+        const verdict = await writeGuard.classifyWrite({ tool: name, path: args.path, content })
+        if (verdict.verdict === 'blocked') {
+          return { ok: false, data: { error: `Blocked by the safety layer: ${verdict.reason}` }, instruction: 'Tell the user this was blocked and why. Do not retry.' }
+        }
+        if (!opts.approvedWrite && approvalRequired(CATEGORIES.TYPE)) {
+          const summary = `Type ${content.length} characters into the focused app`
+          const pendingId = pendingActions.request(sessionIdHint, { tool: name, args, summary, preview: content.slice(0, 240) })
+          return {
+            needsApproval: true,
+            pendingId,
+            data: { summary, path: '(focused application)', preview: content.slice(0, 240) },
+            instruction: 'Tell the user you need their approval for this action and stop — the UI shows an approval card.'
+          }
+        }
+        const r = await keyTyper.typeIntoFocusedApp(content)
+        return { ok: true, data: { typed: r.typed } }
       }
 
       case 'set_volume': {

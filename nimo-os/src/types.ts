@@ -106,3 +106,46 @@ export interface CommandResponse {
   stop?: boolean;
   error?: string;
 }
+
+// ── Settings (OpenSky-style connection + preferences) ─────────────────────
+
+export type ProviderId = 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'ollama' | 'custom';
+export type ApprovalLevel = 'sensitive' | 'clicks' | 'never';
+export type PointerTolerance = 'sensitive' | 'standard' | 'controller';
+
+export interface ProviderInfo {
+  id: ProviderId;
+  name: string;
+  defaultModel: string;
+  needsKey: boolean;
+  voice: boolean;
+  baseUrl?: string;
+  guide?: string;
+  guideName?: string;
+}
+
+export interface ConnectionSettings {
+  provider: ProviderId;
+  model: string;
+  baseUrl: string;
+  shareControlNames?: boolean;
+}
+
+export interface ShortcutSettings {
+  commandBar: string;
+  dashboard: string;
+}
+
+export interface NimoSettings {
+  connection: ConnectionSettings;
+  shortcuts: ShortcutSettings;
+  approval: ApprovalLevel;
+  startAtLogin: boolean;
+  pointerTolerance: PointerTolerance;
+  language: string;
+}
+
+export interface KeyStatus {
+  configured: boolean;
+  masked: string;
+}
